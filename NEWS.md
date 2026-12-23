@@ -1,5 +1,16 @@
 # effectcheck 0.7.17
 
+## Parser
+
+- **Scientific E-notation is now supported in effect-size and confidence-interval patterns.**
+  Previously, effect-size and CI regexes in `R/parse.R` captured only plain decimals with no
+  exponent part, truncating values like `d = 5e-1` to `5` and missing CIs like
+  `95% CI [1e-2, 2e-1]`. Effect-size, regression-coefficient, Bayes-factor, and CI patterns
+  (including the bracketless medical range and comma CI forms, which continue to require either a
+  decimal, two-or-more-digit, or E-notation bound) now accept `[eE][-+]?\d+` exponents, and
+  `count_decimal_places()` adjusts mantissa precision by the exponent (clamped at `0L`). Test:
+  `tests/testthat/test-scinotation-effects-ci.R`.
+
 ## Welch t-test effect sizes (changes verdicts on Welch rows with a stated N far above df + 2 only)
 
 - **A stated sample size that already reproduces the reported d is no longer replaced.** A
