@@ -44,3 +44,12 @@ test_that("missing CI leaves bound-decimal columns NA", {
   expect_true(is.na(res$ciU_reported_decimals[1]))
   expect_equal(res$effect_reported_decimals[1], 2L)
 })
+
+test_that("count_decimal_places handles scientific E-notation", {
+  expect_equal(count_decimal_places("5e-1"), 1L)
+  expect_equal(count_decimal_places("1e-2"), 2L)
+  expect_equal(count_decimal_places("2.5e-2"), 3L)
+  expect_equal(count_decimal_places("1.50E-02"), 4L)
+  expect_equal(count_decimal_places("1.25e1"), 1L)
+  expect_equal(count_decimal_places("5e+2"), 0L)
+})

@@ -933,15 +933,16 @@ normalize_text <- function(x) {
   # exercises. See inst/normalization-spec/conformance.json.
 
   # CI delimiter harmonization
+  ci_num <- "[-+]?\\d*\\.?\\d+(?:[eE][-+]?\\d+)?"
   # Convert semicolons to commas in CI bounds: (0.12; 0.45) -> (0.12, 0.45)
-  x <- gsub("([\\[\\(]\\s*[-+]?\\d*\\.?\\d+)\\s*;\\s*([-+]?\\d*\\.?\\d+\\s*[\\]\\)])", "\\1, \\2", x, perl = TRUE)
+  x <- gsub(paste0("([\\[\\(]\\s*", ci_num, ")\\s*;\\s*(", ci_num, "\\s*[\\]\\)])"), "\\1, \\2", x, perl = TRUE)
 
   # Normalize bracket styles for CIs (standardize to square brackets with spaces)
-  x <- gsub("\\{\\s*([-+]?\\d*\\.?\\d+)\\s*,\\s*([-+]?\\d*\\.?\\d+)\\s*\\}", "[\\1, \\2]", x, perl = TRUE)
+  x <- gsub(paste0("\\{\\s*(", ci_num, ")\\s*,\\s*(", ci_num, ")\\s*\\}"), "[\\1, \\2]", x, perl = TRUE)
 
   # Ensure consistent spacing in CI brackets
-  x <- gsub("\\[\\s*([-+]?\\d*\\.?\\d+)\\s*,\\s*([-+]?\\d*\\.?\\d+)\\s*\\]", "[\\1, \\2]", x, perl = TRUE)
-  x <- gsub("\\(\\s*([-+]?\\d*\\.?\\d+)\\s*,\\s*([-+]?\\d*\\.?\\d+)\\s*\\)", "(\\1, \\2)", x, perl = TRUE)
+  x <- gsub(paste0("\\[\\s*(", ci_num, ")\\s*,\\s*(", ci_num, ")\\s*\\]"), "[\\1, \\2]", x, perl = TRUE)
+  x <- gsub(paste0("\\(\\s*(", ci_num, ")\\s*,\\s*(", ci_num, ")\\s*\\)"), "(\\1, \\2)", x, perl = TRUE)
 
   # Fix period separator in F-test df: F(1.45) -> F(1, 45)
   # Decimal comma conversion above may turn F(1,45) into F(1.45)
@@ -976,7 +977,7 @@ normalize_text <- function(x) {
   x <- gsub(",\\s*-\\s+(\\d)", ", -\\1", x, perl = TRUE)
 
   # Fix missing separator before p-values: "= 2.21p = .035" -> "= 2.21, p = .035"
-  x <- gsub("(=\\s*[-+]?\\d+\\.?\\d*)\\s*(p\\s*[<=>])", "\\1, \\2", x, perl = TRUE)
+  x <- gsub("(=\\s*[-+]?\\d+\\.?\\d*(?:[eE][-+]?\\d+)?)\\s*(p\\s*[<=>])", "\\1, \\2", x, perl = TRUE)
 
   # Handle common PDF extraction artifacts
   # Fix broken hyphenation (word-\nword -> wordword, but be careful)
@@ -1162,7 +1163,7 @@ normalize_text <- function(x) {
   # -- is unaffected: it is already joined upstream by the `([=<>])\s*\n\s*` rule,
   # which only removes whitespace and can never discard text.
   # ==========================================================================
-  x <- gsub("([a-z]+\\s*=\\s*)[^\\n\\d]{0,30}\\n\\s*([-+]?\\d*\\.\\d+)", "\\1\\2", x, perl = TRUE)
+  x <- gsub("([a-z]+\\s*=\\s*)[^\\n\\d]{0,30}\\n\\s*([-+]?\\d*\\.\\d+(?:[eE][-+]?\\d+)?)", "\\1\\2", x, perl = TRUE)
 
   # Fix cases where p-value pattern got broken: "p = text" followed by number on next line
   # More aggressive: look for "p = " followed by non-numeric text, then newline, then number
@@ -1661,9 +1662,16 @@ count_decimal_places <- function(x) {
   if (is.na(x) || !nzchar(x)) return(NA_integer_)
   s <- as.character(x)
   s <- sub("^\\s*[+-]?", "", s)
+  exp_val <- 0L
+  exp_m <- regmatches(s, regexpr("[eE][-+]?\\d+$", s))
+  if (length(exp_m)) {
+    exp_val <- suppressWarnings(as.integer(substring(exp_m, 2L)))
+    if (is.na(exp_val)) exp_val <- 0L
+    s <- sub("[eE][-+]?\\d+$", "", s)
+  }
   m <- regmatches(s, regexpr("\\.([0-9]+)", s))
-  if (!length(m)) return(0L)
-  nchar(m) - 1L
+  mantissa_dec <- if (!length(m)) 0L else nchar(m) - 1L
+  as.integer(max(0L, mantissa_dec - exp_val))
 }
 
 #' Extract context window around a sentence
@@ -1884,12 +1892,15 @@ parse_text <- function(text, context_window_size = 2) {
   # Anchored on an explicit mediation-effect NAME so an ordinary "the effect was
   # 0.15, 95% CI [...]" sentence cannot be mistaken for a mediation path. The CI
   # separator accepts "to", "-", or "," (all three appear in this paper alone).
+  # Numeric sub-pattern allowing optional scientific E-notation (e.g. 5e-1, 1.25E-2)
+  num_enote <- "[-+]?\\d*\\.?\\d+(?:[eE][-+]?\\d+)?"
+
   pat_mediation_ci <- paste0(
     "\\b(?:average\\s+(?:causal\\s+mediation|direct)\\s+effect|ACME|ADE|",
     "indirect\\s+effect|direct\\s+effect)\\b",
-    "[^.]{0,120}?\\bwas\\s+([-+]?\\d*\\.?\\d+)",
+    "[^.]{0,120}?\\bwas\\s+(", num_enote, ")",
     "[^.]{0,40}?\\b(\\d{2})\\s*%\\s*CI\\s*[\\[\\(]\\s*",
-    "([-+]?\\d*\\.?\\d+)\\s*(?:to|,|-)\\s*([-+]?\\d*\\.?\\d+)\\s*[\\]\\)]"
+    "(", num_enote, ")\\s*(?:to|,|-)\\s*(", num_enote, ")\\s*[\\]\\)]"
   )
   # Sub-chunk splitting: when a sentence contains multiple test statistics,
   # split it so each sub-chunk has exactly one test statistic.
@@ -1953,7 +1964,7 @@ parse_text <- function(text, context_window_size = 2) {
     # Match the WORD "beta" (the pat_beta vocabulary's common form); the rare
     # Greek-symbol "B = X, t(...)" keep-together edge is left to existing
     # behaviour to keep this source pure ASCII (R CMD check non-ASCII rule).
-    precede_beta_pat <- "\\(?\\s*(?:standardized\\s*)?beta\\s*=\\s*[-+]?\\d*\\.?\\d+\\s*,\\s*$"
+    precede_beta_pat <- paste0("\\(?\\s*(?:standardized\\s*)?beta\\s*=\\s*", num_enote, "\\s*,\\s*$")
     for (j in seq_along(positions)) {
       if (j == 1L) next
       prev_span <- substr(chunk, positions[j - 1L], positions[j] - 1L)
@@ -2192,7 +2203,7 @@ parse_text <- function(text, context_window_size = 2) {
     "(?:exact\\s+)?binomial\\s+p\\s*([<=>]{1,2})\\s*",
     "([01]?\\.\\d+|[01])",
     "[^.]{0,80}?",
-    "Cohen'?s?\\s*h\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+    "Cohen'?s?\\s*h\\s*=\\s*(", num_enote, ")"
   )
   # v0.6.5: bare binomial test reported WITHOUT Cohen's h, e.g.
   #   "...preferred the scarf (63%) to the coat (37%; binomial: p = .002)"
@@ -2239,7 +2250,7 @@ parse_text <- function(text, context_window_size = 2) {
   # (?i): the text prints "McNemar" (mixed case); str_match is case-sensitive by
   # default, so without the inline flag a lowercase "mcnemar" pattern never matches.
   pat_mcnemar_or <- paste0(
-    "(?i)mcnemar\\b[^.]{0,140}?\\b(?:OR|odds\\s*ratio)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+    "(?i)mcnemar\\b[^.]{0,140}?\\b(?:OR|odds\\s*ratio)\\s*=\\s*(", num_enote, ")"
   )
   # v0.6.10 (E-mediation): a bootstrapped MEDIATION indirect effect reported with a
   # Sobel Z, e.g. "the (bootstrapped) indirect effect of X on Y was .05, 95% CI
@@ -2258,8 +2269,8 @@ parse_text <- function(text, context_window_size = 2) {
   # full of decimal points (".05", "[-.04, .12]") that a no-period class would stop
   # at. The bounds keep the match within the single reporting clause.
   pat_mediation_indirect <- paste0(
-    "indirect\\s+effect\\b.{0,40}?\\bwas\\s+([-+]?\\d*\\.?\\d+)",
-    ".{0,80}?\\bSobel\\s+[Zz]\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+    "indirect\\s+effect\\b.{0,40}?\\bwas\\s+(", num_enote, ")",
+    ".{0,80}?\\bSobel\\s+[Zz]\\s*=\\s*(", num_enote, ")"
   )
   # (pat_mediation_ci is defined above the sub-chunk splitter, which uses it.)
   # v0.5.16: clinical-trial risk ratio with two-proportion slash counts.
@@ -2290,7 +2301,10 @@ parse_text <- function(text, context_window_size = 2) {
     prop_cell,
     "\\s*[^,;]{0,40}?\\s*(?:versus|vs\\.?|and|compared\\s+to)\\s*[^,;]{0,40}?\\s*",
     prop_cell)
-  pat_RR_ci_p <- "\\bRR\\s*=?\\s*([-+]?\\d*\\.?\\d+)\\s*[;,]?\\s*95\\s*%\\s*CI\\s*([-+]?\\d*\\.?\\d+)\\s*(?:to|-)\\s*([-+]?\\d*\\.?\\d+)\\s*[;,]?\\s*[pP][- ]?(?:value)?\\s*([<=>]{0,2})\\s*([01]?\\.\\d+|[01])"
+  pat_RR_ci_p <- paste0(
+    "\\bRR\\s*=?\\s*(", num_enote, ")\\s*[;,]?\\s*95\\s*%\\s*CI\\s*(", num_enote,
+    ")\\s*(?:to|-)\\s*(", num_enote, ")\\s*[;,]?\\s*[pP][- ]?(?:value)?\\s*([<=>]{0,2})\\s*([01]?\\.\\d+|[01])"
+  )
   # v0.5.17: risk-difference percent with CI (clinical trial, Farrington-
   # Manning noninferiority). Form: "risk difference <val>%; 95% [confidence
   # interval (CI)|CI] <lo> to <hi>; ... p[-value]? = <pval>". The p-clause
@@ -2298,14 +2312,14 @@ parse_text <- function(text, context_window_size = 2) {
   # P = 0.09"). Found in PLOS Medicine 10.1371/journal.pmed.1004323
   # PROSECCO trial; previously returned 0 stats because risk-difference
   # percent was not a recognised test_type.
-  pat_risk_diff <- "risk[- ]?difference\\s+(?:was\\s+|of\\s+)?([-+]?\\d+(?:\\.\\d+)?)\\s*%?\\s*[;,]?\\s*95\\s*%\\s*(?:confidence\\s*interval\\s*\\(CI\\)|CI)\\s*([-+]?\\d+(?:\\.\\d+)?)\\s*(?:to|-)\\s*([-+]?\\d+(?:\\.\\d+)?)"
+  pat_risk_diff <- "risk[- ]?difference\\s+(?:was\\s+|of\\s+)?([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\s*%?\\s*[;,]?\\s*95\\s*%\\s*(?:confidence\\s*interval\\s*\\(CI\\)|CI)\\s*([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\s*(?:to|-)\\s*([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)"
   # v0.5.18: median-difference (Hodges-Lehmann) with IQR. Form: "median
   # difference <val>; 95% CI <lo> to <hi>; p[-value]? = <pval>". Often
   # preceded by per-arm "<med> (<iqr_lo> to <iqr_hi>) versus <med> (...)".
   # Found in PLOS Medicine 10.1371/journal.pmed.1004323; previously
   # returned 0 stats because median-difference was not a recognised
   # test_type.
-  pat_median_diff <- "median\\s+difference\\s+(?:was\\s+|of\\s+)?([-+]?\\d+(?:\\.\\d+)?)\\s*[;,]?\\s*95\\s*%\\s*(?:confidence\\s*interval\\s*\\(CI\\)|CI)\\s*([-+]?\\d+(?:\\.\\d+)?)\\s*(?:to|-)\\s*([-+]?\\d+(?:\\.\\d+)?)(?:[^a-zA-Z]*?[pP][- ]?(?:value)?\\s*([<=>]{0,2})\\s*([01]?\\.\\d+|[01]))?"
+  pat_median_diff <- "median\\s+difference\\s+(?:was\\s+|of\\s+)?([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\s*[;,]?\\s*95\\s*%\\s*(?:confidence\\s*interval\\s*\\(CI\\)|CI)\\s*([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\s*(?:to|-)\\s*([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)(?:[^a-zA-Z]*?[pP][- ]?(?:value)?\\s*([<=>]{0,2})\\s*([01]?\\.\\d+|[01]))?"
   # v0.7.5 (handoff Issue A residue): an UNSTANDARDIZED mean difference reported
   # with a confidence interval and a p-value, and no test statistic at all.
   #
@@ -2329,7 +2343,7 @@ parse_text <- function(text, context_window_size = 2) {
   # both a p-value and an interval. Two orderings are accepted because both occur
   # in the wild; each requires all three numbers, so an incidental "mean
   # difference" in prose cannot create a row.
-  .pat_mdci_num <- "([-+]?\\d+(?:\\.\\d+)?)"
+  .pat_mdci_num <- "([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)"
   .pat_mdci_p <- "([01]?\\.\\d+|[01]|\\d+(?:\\.\\d+)?[eE][-+]?\\d+)"
   .pat_mdci_ci <- paste0("(?:confidence\\s+interval|CI)\\s*[\\(\\[]\\s*", .pat_mdci_num,
                          "\\s*(?:,|to)\\s*", .pat_mdci_num, "\\s*[\\)\\]]")
@@ -2364,9 +2378,9 @@ parse_text <- function(text, context_window_size = 2) {
   # this one is a fabricated pairing, so the anchor is deliberately strict:
   # a d whose own CI is not adjacent simply carries no CI.
   pat_d_ci_nostat <- paste0(
-    "(?<![a-zA-Z_])d\\s*=\\s*([-+]?\\d*\\.?\\d+)",
+    "(?<![a-zA-Z_])d\\s*=\\s*(", num_enote, ")",
     "\\s*[,;]?\\s*(?:(\\d{2})\\s*%\\s*)?CI\\s*[\\[\\(]\\s*",
-    "([-+]?\\d*\\.?\\d+)\\s*(?:,|to|-)\\s*([-+]?\\d*\\.?\\d+)\\s*[\\]\\)]"
+    "(", num_enote, ")\\s*(?:,|to|-)\\s*(", num_enote, ")\\s*[\\]\\)]"
   )
 
   # Auxiliary z for nonparametric tests (z co-reported with U/W)
@@ -2465,19 +2479,19 @@ parse_text <- function(text, context_window_size = 2) {
 
   # Patterns for effect sizes
   # v0.3.0f: Match both lowercase d and uppercase D (Cohen's D = 0.44)
-  pat_d <- "\\b[Dd]\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_g <- "(?:Hedges'?\\s*[Gg]|\\b[Gg]\\b)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_dz <- "\\b[Dd]z\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_dav <- "\\b[Dd]av\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_drm <- "\\b[Dd]rm\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_phi <- "(?:phi|\u03c6)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_V <- "(?:Cramer'?s?\\s*V|\\bV\\b)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_d <- paste0("\\b[Dd]\\s*=\\s*(", num_enote, ")")
+  pat_g <- paste0("(?:Hedges'?\\s*[Gg]|\\b[Gg]\\b)\\s*=\\s*(", num_enote, ")")
+  pat_dz <- paste0("\\b[Dd]z\\s*=\\s*(", num_enote, ")")
+  pat_dav <- paste0("\\b[Dd]av\\s*=\\s*(", num_enote, ")")
+  pat_drm <- paste0("\\b[Dd]rm\\s*=\\s*(", num_enote, ")")
+  pat_phi <- paste0("(?:phi|\u03c6)\\s*=\\s*(", num_enote, ")")
+  pat_V <- paste0("(?:Cramer'?s?\\s*V|\\bV\\b)\\s*=\\s*(", num_enote, ")")
   # v0.3.0m: Added negative lookbehind to prevent matching "eta" inside "beta"
-  pat_eta <- "(?<![a-zA-Z])(?:eta|\u03b7)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_eta <- paste0("(?<![a-zA-Z])(?:eta|\u03b7)\\s*=\\s*(", num_enote, ")")
   # v0.3.0a: Added eta[-]?2, omega[-]?2, partial eta[-]?2, eta p^2 forms
   # Handles plain text (eta2=), caret (eta^2=), Unicode (eta-squared=), superscript (after normalize_text)
   # v0.3.0m: Added negative lookbehind to prevent matching within "beta2", "beta-squared"
-  pat_eta2 <- "(?<![a-zA-Z])(?:eta\\s*[-]?squared|eta[-]?2|\u03b7\u00b2|eta\\^2|\u03b7\\^2)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_eta2 <- paste0("(?<![a-zA-Z])(?:eta\\s*[-]?squared|eta[-]?2|\u03b7\u00b2|eta\\^2|\u03b7\\^2)\\s*=\\s*(", num_enote, ")")
   # v0.5.12: added eta^2p / eta^2_p forms (subscript-p AFTER the squared) \u2014 the
   # Collabra / APA convention in the Identifiable-Victim, Experiential-vs-Material,
   # and Less-Is-Better replications all write `\u03b7^2p = .008` with the `p`
@@ -2485,7 +2499,7 @@ parse_text <- function(text, context_window_size = 2) {
   # recognized; 13+ rows across two papers dropped their reported point estimate
   # despite the CI being captured. Caught by the 2026-05-23 escicheck-iterate
   # validation against the AI stats gold.
-  pat_etap2 <- "(?:partial\\s*eta\\s*[-]?squared|partial\\s*eta[-]?2|partial\\s*\u03b7\u00b2|\u03b7p\u00b2|partial\\s*\u03b7\\^2|\u03b7p\\^2|\u03b7\\^2p|\u03b7\\^2_p|eta\\^2p|eta\\^2_p)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_etap2 <- paste0("(?:partial\\s*eta\\s*[-]?squared|partial\\s*eta[-]?2|partial\\s*\u03b7\u00b2|\u03b7p\u00b2|partial\\s*\u03b7\\^2|\u03b7p\\^2|\u03b7\\^2p|\u03b7\\^2_p|eta\\^2p|eta\\^2_p)\\s*=\\s*(", num_enote, ")")
   # v0.3.0f: Generalized eta-squared -- explicit labels + PDF corruption forms
   # Must be checked BEFORE pat_eta2 since "geta-squared" contains "eta-squared"
   pat_gen_eta2 <- paste0(
@@ -2493,29 +2507,29 @@ parse_text <- function(text, context_window_size = 2) {
     "|generalized\\s*eta\\s*[-]?squared|generalized\\s*eta[-]?2",
     "|generalized\\s*\u03b7\u00b2|\u03b7[Gg]\u00b2|\u03b7[Gg]\\^2",
     "|2G|n2G|\u03b72G|etaG2",
-    ")\\s*=\\s*([-+]?\\d*\\.?\\d+)")
+    ")\\s*=\\s*(", num_enote, ")")
   pat_eta2_corrupted <- pat_gen_eta2 # backward compat alias
-  pat_omega2 <- "(?:omega\\s*[-]?squared|omega[-]?2|\u03c9\u00b2|omega\\^2|\u03c9\\^2)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_partial_omega2 <- "(?:partial\\s*omega\\s*[-]?squared|partial\\s*omega[-]?2|partial\\s*\u03c9\u00b2|\u03c9p\u00b2|partial\\s*\u03c9\\^2|\u03c9p\\^2)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_epsilon2 <- "(?:epsilon\\s*[-]?squared|epsilon[-]?2|\u03b5\u00b2|epsilon\\^2|\u03b5\\^2|\u03b5[-]?2)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_omega2 <- paste0("(?:omega\\s*[-]?squared|omega[-]?2|\u03c9\u00b2|omega\\^2|\u03c9\\^2)\\s*=\\s*(", num_enote, ")")
+  pat_partial_omega2 <- paste0("(?:partial\\s*omega\\s*[-]?squared|partial\\s*omega[-]?2|partial\\s*\u03c9\u00b2|\u03c9p\u00b2|partial\\s*\u03c9\\^2|\u03c9p\\^2)\\s*=\\s*(", num_enote, ")")
+  pat_epsilon2 <- paste0("(?:epsilon\\s*[-]?squared|epsilon[-]?2|\u03b5\u00b2|epsilon\\^2|\u03b5\\^2|\u03b5[-]?2)\\s*=\\s*(", num_enote, ")")
 
   # Cohen's f - explicit labels (always safe)
-  pat_cohens_f <- "(?:Cohen'?s?\\s*f|effect\\s*size\\s*f)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_cohens_f <- paste0("(?:Cohen'?s?\\s*f|effect\\s*size\\s*f)\\s*=\\s*(", num_enote, ")")
   # Bare "f = value" in statistical context: preceded by comma/semicolon + optional space
   # Safe because in "p < .001, f = 0.16" the bare f is unambiguously Cohen's f
-  pat_bare_f <- "[,;]\\s*f\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_bare_f <- paste0("[,;]\\s*f\\s*=\\s*(", num_enote, ")")
 
   # Generic/Fallback effect size pattern (Phase 2F - RESTRICTED)
   # Only matches explicit Greek symbols to avoid false positives and PDF corruption char
   # Previous permissive pattern matched any letter, causing false matches with variables
-  pat_fallback_es <- "\\b([\u03b5\u03b4\u03c1\u03c4]|[a-z]\uFFFD)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_fallback_es <- paste0("\\b([\u03b5\u03b4\u03c1\u03c4]|[a-z]\uFFFD)\\s*=\\s*(", num_enote, ")")
 
-  pat_beta <- "(?:beta|\u03b2|standardized\\s*beta)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_f2 <- "f\\^?2\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_R2 <- "R\\^?2\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_OR <- "(?:OR|odds\\s*ratio)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_RR <- "(?:RR|risk\\s*ratio)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_IRR <- "(?:IRR|incidence\\s*rate\\s*ratio)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_beta <- paste0("(?:beta|\u03b2|standardized\\s*beta)\\s*=\\s*(", num_enote, ")")
+  pat_f2 <- paste0("f\\^?2\\s*=\\s*(", num_enote, ")")
+  pat_R2 <- paste0("R\\^?2\\s*=\\s*(", num_enote, ")")
+  pat_OR <- paste0("(?:OR|odds\\s*ratio)\\s*=\\s*(", num_enote, ")")
+  pat_RR <- paste0("(?:RR|risk\\s*ratio)\\s*=\\s*(", num_enote, ")")
+  pat_IRR <- paste0("(?:IRR|incidence\\s*rate\\s*ratio)\\s*=\\s*(", num_enote, ")")
   # v0.6.13: hazard ratio (Cox proportional-hazards / survival analysis). Accepts
   # the adjusted forms (aHR / adjusted HR) and the spelled-out "hazard ratio". The
   # HR is an effect-size-only report with no recoverable test statistic (a Cox HR
@@ -2530,17 +2544,17 @@ parse_text <- function(text, context_window_size = 2) {
   pat_hr <- paste0(
     "(?:a?HR|adjusted\\s+HR|hazard\\s*ratio)\\s*",
     "(?:=|:|\\bof\\b)\\s*",
-    "([-+]?(?:\\d{1,2}(?:\\.\\d+)?|0?\\.\\d+))(?!\\s*%)"
+    "([-+]?(?:\\d{1,2}(?:\\.\\d+)?|0?\\.\\d+)(?:[eE][-+]?\\d+)?)(?!\\s*%)"
   )
   # Cohen's h (effect size for proportion comparisons)
-  pat_h <- "(?:Cohen'?s?\\s*h|\\bh\\b)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_h <- paste0("(?:Cohen'?s?\\s*h|\\bh\\b)\\s*=\\s*(", num_enote, ")")
   # v0.3.0f: Cohen's w (chi-square effect size)
-  pat_cohens_w <- "(?:Cohen'?s?\\s*w|\\bw\\b)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_cohens_w <- paste0("(?:Cohen'?s?\\s*w|\\bw\\b)\\s*=\\s*(", num_enote, ")")
 
   # Regression coefficient patterns
-  pat_b_coeff <- "\\bb\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_SE <- "(?:SE|Std\\.?\\s*Error|standard\\s*error)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
-  pat_adj_R2 <- "(?:adjusted\\s*R\\^?2|adj\\.?\\s*R\\^?2|R\\^?2\\s*adj)\\s*=\\s*([-+]?\\d*\\.?\\d+)"
+  pat_b_coeff <- paste0("\\bb\\s*=\\s*(", num_enote, ")")
+  pat_SE <- paste0("(?:SE|Std\\.?\\s*Error|standard\\s*error)\\s*=\\s*(", num_enote, ")")
+  pat_adj_R2 <- paste0("(?:adjusted\\s*R\\^?2|adj\\.?\\s*R\\^?2|R\\^?2\\s*adj)\\s*=\\s*(", num_enote, ")")
 
   # Comprehensive CI patterns (Phase 2H - Enhanced with level detection)
   # The labeled forms (CI1/CI2) accept an optional ":" or "=" between the CI
@@ -2549,10 +2563,10 @@ parse_text <- function(text, context_window_size = 2) {
   # pat_CI3 (v0.6.3 E3: a "95%CI: [.21, .56]" body CI lost its labeled status
   # and the first bare bracket in the sub-chunk -- a flattened table cell --
   # won instead).
-  pat_CI1 <- "(\\d+\\.?\\d*)%\\s*(?:CI|C\\.I\\.|confidence\\s*interval)\\s*[:=]?\\s*\\[\\s*([-+]?\\d*\\.?\\d+)\\s*,\\s*([-+]?\\d*\\.?\\d+)\\s*\\]"
-  pat_CI2 <- "(?:CI|C\\.I\\.|confidence\\s*interval)\\s*(\\d+\\.?\\d*)%\\s*[:=]?\\s*\\[\\s*([-+]?\\d*\\.?\\d+)\\s*,\\s*([-+]?\\d*\\.?\\d+)\\s*\\]"
-  pat_CI3 <- "\\[\\s*([-+]?\\d*\\.?\\d+)\\s*,\\s*([-+]?\\d*\\.?\\d+)\\s*\\]"
-  pat_CI4 <- "\\(\\s*([-+]?\\d*\\.?\\d+)\\s*[;,]\\s*([-+]?\\d*\\.?\\d+)\\s*\\)"
+  pat_CI1 <- paste0("(\\d+\\.?\\d*)%\\s*(?:CI|C\\.I\\.|confidence\\s*interval)\\s*[:=]?\\s*\\[\\s*(", num_enote, ")\\s*,\\s*(", num_enote, ")\\s*\\]")
+  pat_CI2 <- paste0("(?:CI|C\\.I\\.|confidence\\s*interval)\\s*(\\d+\\.?\\d*)%\\s*[:=]?\\s*\\[\\s*(", num_enote, ")\\s*,\\s*(", num_enote, ")\\s*\\]")
+  pat_CI3 <- paste0("\\[\\s*(", num_enote, ")\\s*,\\s*(", num_enote, ")\\s*\\]")
+  pat_CI4 <- paste0("\\(\\s*(", num_enote, ")\\s*[;,]\\s*(", num_enote, ")\\s*\\)")
   # v0.6.13: medical / epidemiology CI reporting WITHOUT brackets, tightly anchored
   # on an explicit "95% CI" phrase so it never fires on a bare numeric range. Two
   # forms: a dash/en-dash/"to" range ("95% CI 1.54-2.28", "95% CI 1.40 to 3.00")
@@ -2561,13 +2575,14 @@ parse_text <- function(text, context_window_size = 2) {
   # existing psychology-corpus behaviour is unchanged. The leading bound may not be
   # signed for a ratio (a hazard/odds/risk ratio and its CI bounds are all > 0),
   # which also keeps this off a "difference = a - b" subtraction.
+  med_ci_num <- "(?:\\d+(?:\\.\\d+)?[eE][-+]?\\d+|\\d+\\.?\\d+)"
   pat_CI_medical_range <- paste0(
     "(\\d+\\.?\\d*)\\s*%\\s*(?:CI|C\\.I\\.|confidence\\s*interval)\\s*[:=]?\\s*",
-    "(\\d+\\.?\\d+)\\s*(?:-|\\x{2013}|\\x{2014}|\\bto\\b)\\s*(\\d+\\.?\\d+)"
+    "(", med_ci_num, ")\\s*(?:-|\\x{2013}|\\x{2014}|\\bto\\b)\\s*(", med_ci_num, ")"
   )
   pat_CI_medical_comma <- paste0(
     "(\\d+\\.?\\d*)\\s*%\\s*(?:CI|C\\.I\\.|confidence\\s*interval)\\s*[:=]\\s*",
-    "(\\d+\\.?\\d+)\\s*,\\s*(\\d+\\.?\\d+)"
+    "(", med_ci_num, ")\\s*,\\s*(", med_ci_num, ")"
   )
   # Pattern for standalone CI level (when stated separately from bounds)
   pat_CI_level <- "(\\d+\\.?\\d*)%\\s*(?:CI|C\\.I\\.|confidence\\s*interval)"
@@ -3590,7 +3605,7 @@ parse_text <- function(text, context_window_size = 2) {
       # (m_OR, below) and the effect-size + OR/CI machinery surfaces it; we only need
       # to claim the row here so it is not left unclassified.
     } else if (!all(is.na(m_hr)) &&
-               grepl("\\d+\\s*%\\s*(?:CI|C\\.I\\.|confidence\\s*interval)|\\[\\s*[-+]?\\d*\\.?\\d+\\s*[,-]",
+               grepl(paste0("\\d+\\s*%\\s*(?:CI|C\\.I\\.|confidence\\s*interval)|\\[\\s*", num_enote, "\\s*[,-]"),
                      s, perl = TRUE)) {
       # v0.6.13 (hazard-ratio): a Cox proportional-hazards / survival-analysis
       # hazard ratio reported in a clean prose sentence -- "HR = 1.87, 95% CI
@@ -4874,7 +4889,7 @@ parse_text <- function(text, context_window_size = 2) {
   # that carry no value). The "F" is optional: JASP / the BayesFactor R package
   # print the bare "B10" / "B01" form (collabra.32572: "B10 = 20841.04"). Capture
   # the subscript (01/10) and the value.
-  bf_pat <- "\\bB\\s*F?\\s*(01|10)\\s*=\\s*([0-9]+(?:\\.[0-9]+)?)"
+  bf_pat <- "\\bB\\s*F?\\s*(01|10)\\s*=\\s*([0-9]+(?:\\.[0-9]+)?(?:[eE][-+]?\\d+)?)"
   mm <- gregexpr(bf_pat, text_normalized, perl = TRUE)[[1]]
   if (length(mm) == 0L || mm[1] == -1L) return(NULL)
   match_len <- attr(mm, "match.length")
